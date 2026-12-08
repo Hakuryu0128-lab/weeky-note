@@ -1,0 +1,16 @@
+{
+  "name": "WEEKY ノート",
+  "short_name": "WEEKYノート",
+  "description": "線をデータで持つ手書きノート（WEEKY 新しい手書きエンジンの試作）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#e7eae5",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,102 @@
+/* WEEKY ノート
+   VOICE  静かな文房具。紙が主役で、道具は薄く
+   IDEA   机の上のノートの束 → 開くと1枚の紙
+   COLOUR 机＝灰緑、紙＝白、アクセント＝WEEKYのインディゴ
+   TYPE   システムの日本語ゴシック（オフラインでも同じ見た目）
+   LAYOUT 一覧はカードの格子、編集は上に細い道具帯＋紙いっぱい */
+:root{
+  color-scheme:light dark;
+  --desk:light-dark(#e7eae5,#191d1a);
+  --bar:light-dark(rgba(250,251,249,.92),rgba(36,40,37,.92));
+  --card:light-dark(#fff,#262b27);
+  --ink:light-dark(#1d2420,#e8ece9);
+  --mute:light-dark(#66736b,#9aa79f);
+  --line:light-dark(#d3d9d3,#3a423c);
+  --acc:#4f46e5; --acc-ink:#fff;
+  --danger:#dc2626;
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--desk);color:var(--ink);font:15px/1.5 -apple-system,"Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;
+  overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;position:fixed;inset:0}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+[hidden]{display:none!important}
+
+.btn{min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:700}
+.btn.danger{color:var(--danger)}
+.btn:focus-visible,.ic:focus-visible,.card:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* ── 一覧 ── */
+.screen{position:absolute;inset:0;display:flex;flex-direction:column}
+#library{overflow-y:auto;padding:calc(var(--safe-t) + 20px) max(4vw,16px) calc(var(--safe-b) + 20px)}
+.lib-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+.lib-top h1{font-size:30px;line-height:1.1;margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:20px}
+.card{position:relative;text-align:left;border:0;padding:0;background:none;display:flex;flex-direction:column;gap:8px}
+.thumb{aspect-ratio:4/3;border-radius:12px;background:#fff;box-shadow:0 1px 0 var(--line),0 8px 20px -12px rgba(0,0,0,.4);overflow:hidden;display:grid;place-items:center}
+.thumb canvas{width:100%;height:100%;display:block}
+.card .name{font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px}
+.card .meta{font-size:13px;color:var(--mute);padding:0 2px;display:flex;gap:8px}
+.kind{padding:0 6px;border-radius:6px;background:var(--line);color:var(--ink);font-size:12px}
+.card .dots{position:absolute;right:6px;top:6px;width:36px;height:36px;border-radius:10px;border:0;background:rgba(255,255,255,.9);color:#333;display:grid;place-items:center}
+.empty{color:var(--mute);margin-top:40px;text-align:center}
+.lib-foot{margin-top:32px;color:var(--mute);font-size:13px;display:flex;gap:16px}
+
+/* ── 編集 ── */
+.bar{position:relative;z-index:3;display:flex;align-items:center;gap:6px;padding:calc(var(--safe-t) + 6px) 8px 6px;background:var(--bar);border-bottom:1px solid var(--line);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.ic{width:44px;height:44px;border-radius:12px;border:0;background:transparent;display:grid;place-items:center;flex:none}
+.ic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic circle{fill:currentColor;stroke:none}
+.ic.tool.on{background:var(--acc);color:var(--acc-ink)}
+.ic:disabled{opacity:.3}
+.title{border:0;background:none;font-weight:700;font-size:15px;max-width:22vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px;min-height:44px}
+.tools{flex:1;display:flex;align-items:center;justify-content:center;gap:4px;overflow-x:auto;scrollbar-width:none}
+.tools::-webkit-scrollbar{display:none}
+.right{display:flex;gap:2px}
+.sep{width:1px;height:24px;background:var(--line);margin:0 6px;flex:none}
+.sw-row,.sz-row{display:flex;gap:2px;flex:none}
+.sw{width:44px;height:44px;border:0;background:none;display:grid;place-items:center;padding:0}
+.sw i{width:26px;height:26px;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.15) inset}
+.sw.on i{box-shadow:0 0 0 2px var(--bar),0 0 0 4px var(--acc)}
+.sz{width:40px;height:44px;border:0;background:none;display:grid;place-items:center;border-radius:12px}
+.sz i{display:block;border-radius:50%;background:var(--ink)}
+.sz.on{background:var(--line)}
+.paper{position:relative;flex:1;touch-action:none;overflow:hidden;background:#d6dad5}
+.ink-layer{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.pager{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 14px);z-index:3;display:flex;align-items:center;gap:2px;padding:4px;border-radius:16px;background:var(--bar);border:1px solid var(--line);box-shadow:0 8px 20px -12px rgba(0,0,0,.5);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.pager span{min-width:64px;text-align:center;font-variant-numeric:tabular-nums;font-size:14px}
+.fitbtn{position:absolute;right:14px;bottom:calc(var(--safe-b) + 14px);z-index:3;width:48px;height:48px;border-radius:16px;border:1px solid var(--line);background:var(--bar);display:grid;place-items:center}
+.fitbtn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.stat{position:absolute;left:14px;bottom:calc(var(--safe-b) + 18px);z-index:3;padding:4px 10px;border-radius:8px;background:rgba(20,24,22,.75);color:#fff;font-size:12px;pointer-events:none}
+.stat:empty{display:none}
+
+/* ── ポップオーバー・ダイアログ ── */
+.pop{position:fixed;z-index:10;top:calc(var(--safe-t) + 60px);right:10px;width:min(340px,calc(100vw - 20px));padding:14px 16px;border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:0 18px 40px -16px rgba(0,0,0,.45)}
+.pop h3{font-size:13px;color:var(--mute);margin:8px 0 6px;font-weight:700}
+.pop h3:first-child{margin-top:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin:6px 0}
+.row input{grid-column:1/-1;width:100%;accent-color:var(--acc);min-height:32px}
+.row b{font-weight:500;color:var(--mute);font-variant-numeric:tabular-nums}
+.chk{display:flex;gap:10px;align-items:center;min-height:40px}
+.chk input{width:22px;height:22px;accent-color:var(--acc);flex:none}
+.menu-btns{display:flex;gap:8px;flex-wrap:wrap}
+.dlg-back{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.35);display:grid;place-items:center;padding:16px}
+.dlg{width:min(420px,100%);background:var(--card);border-radius:18px;padding:20px;box-shadow:0 24px 60px -20px rgba(0,0,0,.5)}
+.dlg h2{font-size:18px;margin:0 0 12px}
+.dlg input[type=text]{width:100%;min-height:44px;font-size:16px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--desk);-webkit-user-select:text;user-select:text}
+.dlg-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.choice{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.choice label{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 6px;border-radius:12px;border:1px solid var(--line);font-size:13px;text-align:center}
+.choice input{position:absolute;opacity:0;pointer-events:none}
+.choice label:has(input:checked){border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.choice .pv{background:#fff;border:1px solid #ccd;border-radius:3px}
+.dlg p{margin:0;color:var(--mute)}
+
+@media (max-width:700px){
+  .title{display:none}
+  .sz-row{display:none}
+}

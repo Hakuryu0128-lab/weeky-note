@@ -1,0 +1,355 @@
+/* ink.js — WEEKY 手書きエンジン（線データ方式）
+ *
+ * 線 = { p:[x,y,x,y,...]（世界座標・小数1桁）, c:色, w:太さ（世界座標）, t:'pen'|'hl' }
+ * ノート = { kind:'page'|'inf', pw, ph, pages:[[線...]] }   無限は pages[0] だけを使う
+ *
+ * 下の層（base）  … 確定した線。視点が変わったときだけ描き直す
+ * 上の層（live）  … 書いている途中の線＋ペン先の予測。毎回消して描く
+ *
+ * WEEKY 本体へ移すことを前提に、DOMはホスト要素1つだけに閉じている。
+ */
+(function (global) {
+  'use strict';
+
+  const HL_ALPHA = 0.35;
+
+  function coal(e) {
+    const l = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    return l && l.length ? l : [e];
+  }
+  function segDist(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    let t = l ? ((px - ax) * dx + (py - ay) * dy) / l : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  }
+  function boxOf(s) {
+    const p = s.p, h = s.w / 2;
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (let i = 0; i < p.length; i += 2) {
+      if (p[i] < a) a = p[i]; if (p[i] > c) c = p[i];
+      if (p[i + 1] < b) b = p[i + 1]; if (p[i + 1] > d) d = p[i + 1];
+    }
+    s.box = [a - h, b - h, c + h, d + h];
+    return s;
+  }
+
+  /* 線を描く：点の中点を結ぶ二次ベジェ。1本を1つのパスで描くので、蛍光ペンが自分と重なって濃くならない */
+  function tracePath(c, p, tail) {
+    const n = p.length / 2;
+    c.beginPath(); c.moveTo(p[0], p[1]);
+    if (n === 1 && !tail) { c.lineTo(p[0] + 0.01, p[1]); return; }
+    for (let i = 1; i < n - 1; i++) {
+      c.quadraticCurveTo(p[2 * i], p[2 * i + 1], (p[2 * i] + p[2 * i + 2]) / 2, (p[2 * i + 1] + p[2 * i + 3]) / 2);
+    }
+    if (n > 1) c.lineTo(p[2 * n - 2], p[2 * n - 1]);
+    if (tail) for (let i = 0; i < tail.length; i += 2) c.lineTo(tail[i], tail[i + 1]);
+  }
+  function paint(c, s, tail) {
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    c.strokeStyle = s.c; c.lineWidth = s.w;
+    c.globalAlpha = s.t === 'hl' ? HL_ALPHA : 1;
+    tracePath(c, s.p, tail); c.stroke();
+    c.globalAlpha = 1;
+  }
+
+  /* サムネイル用：ノートの1ページ目を小さく描く */
+  function renderThumb(note, cw, ch) {
+    const cv = document.createElement('canvas');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = cw * dpr; cv.height = ch * dpr;
+    const c = cv.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    const list = (note.pages && note.pages[0]) || [];
+    let bx;
+    if (note.kind === 'page') bx = [0, 0, note.pw, note.ph];
+    else {
+      bx = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const s of list) { if (!s.box) boxOf(s); bx[0] = Math.min(bx[0], s.box[0]); bx[1] = Math.min(bx[1], s.box[1]); bx[2] = Math.max(bx[2], s.box[2]); bx[3] = Math.max(bx[3], s.box[3]); }
+      if (!list.length) bx = [0, 0, cw, ch];
+      const m = 20; bx = [bx[0] - m, bx[1] - m, bx[2] + m, bx[3] + m];
+    }
+    const s = Math.min(cw / (bx[2] - bx[0]), ch / (bx[3] - bx[1]));
+    const ox = (cw - (bx[2] - bx[0]) * s) / 2, oy = (ch - (bx[3] - bx[1]) * s) / 2;
+    c.setTransform(dpr * s, 0, 0, dpr * s, (ox - bx[0] * s) * dpr, (oy - bx[1] * s) * dpr);
+    for (const st of list) { if (!st.box) boxOf(st); paint(c, st); }
+    return cv;
+  }
+
+  class Ink {
+    /**
+     * @param {HTMLElement} host  中身を空にして使う。position:relative にしておくこと
+     * @param {object} o  { onChange(note), onState(info) }
+     */
+    constructor(host, o = {}) {
+      this.host = host;
+      this.onChange = o.onChange || (() => {});
+      this.onState = o.onState || (() => {});
+      this.opt = { tool: 'pen', color: '#1a1a1a', size: 3, pred: 16, smooth: 0.2, desync: true, finger: false };
+      this.view = { x: 0, y: 0, s: 1 };
+      this.note = null; this.pi = 0;
+      this.hist = new Map(); this.redoS = new Map();
+      this.cur = null; this.raw = []; this.erasing = null;
+      this.touches = new Map(); this.pinch = null; this.panLast = null;
+      this.penSeen = false; this.W = 0; this.H = 0; this.dpr = 1;
+      this.desyncOK = false; this._raf = 0;
+      this.meter = { n: 0, ev: 0, t0: 0, hz: 0 };
+      this._build();
+      this._ro = new ResizeObserver(() => this._resize());
+      this._ro.observe(host);
+    }
+
+    /* ── 公開 ── */
+    open(note) {
+      this.note = note; this.pi = 0; this.hist.clear(); this.redoS.clear();
+      for (const pg of note.pages) for (const s of pg) boxOf(s);
+      this._fitted = false; this._resize(); this._emit();
+    }
+    set(k, v) {
+      this.opt[k] = v;
+      if (k === 'desync') this._build();
+      if (k === 'tool' || k === 'color') this._emit();
+    }
+    undo() { const h = this._stack(this.hist); if (!h.length) return; this._stack(this.redoS).push(this._list()); this._setList(h.pop()); this._changed(true); }
+    redo() { const r = this._stack(this.redoS); if (!r.length) return; this._stack(this.hist).push(this._list()); this._setList(r.pop()); this._changed(true); }
+    clearPage() { if (!this._list().length) return; this._remember(); this._setList([]); this._changed(true); }
+    page(d) { const n = this.pi + d; if (!this.note || n < 0 || n >= this.note.pages.length) return; this.pi = n; this._fit(); this._emit(); }
+    addPage() { if (!this.note || this.note.kind !== 'page') return; this.note.pages.splice(this.pi + 1, 0, []); this.pi++; this._fit(); this.onChange(this.note); this._emit(); }
+    deletePage() {
+      if (!this.note || this.note.kind !== 'page' || this.note.pages.length < 2) return false;
+      this.note.pages.splice(this.pi, 1); this.hist.clear(); this.redoS.clear();
+      this.pi = Math.min(this.pi, this.note.pages.length - 1); this._fit(); this.onChange(this.note); this._emit(); return true;
+    }
+    fit() { this._fit(); }
+    info() {
+      const n = this.note;
+      return {
+        page: this.pi + 1, pages: n ? n.pages.length : 0, kind: n ? n.kind : 'page',
+        canUndo: this._stack(this.hist).length > 0, canRedo: this._stack(this.redoS).length > 0,
+        hz: this.meter.hz, desync: this.desyncOK, penSeen: this.penSeen, tool: this.opt.tool, color: this.opt.color,
+      };
+    }
+    destroy() { this._ro.disconnect(); this.host.innerHTML = ''; }
+
+    /* ── 内部：キャンバス ── */
+    _build() {
+      if (this.base) { this.base.remove(); this.live.remove(); }
+      const mk = () => { const c = document.createElement('canvas'); c.className = 'ink-layer'; this.host.appendChild(c); return c; };
+      this.base = mk(); this.live = mk();
+      this.bctx = this.base.getContext('2d');
+      // 低遅延は書き途中の層にだけかける（下の層にかけると端末によって真っ黒になることがあるため）
+      this.lctx = this.live.getContext('2d', this.opt.desync ? { desynchronized: true } : undefined);
+      const a = this.lctx.getContextAttributes ? this.lctx.getContextAttributes() : null;
+      this.desyncOK = !!(a && a.desynchronized);
+      this._bind(this.live);
+      this.W = 0; this._resize();
+    }
+    _resize() {
+      const r = this.host.getBoundingClientRect();
+      const W = Math.round(r.width), H = Math.round(r.height);
+      if (W < 20 || H < 20) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      if (W === this.W && H === this.H && dpr === this.dpr && this._fitted) return;
+      this.W = W; this.H = H; this.dpr = dpr;
+      for (const c of [this.base, this.live]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+      if (!this.note) return;
+      if (!this._fitted) this._fit(); else this._redraw();
+    }
+    _fit() {
+      if (!this.note || !this.W) return;
+      const v = this.view, W = this.W, H = this.H;
+      if (this.note.kind === 'page') {
+        const pw = this.note.pw, ph = this.note.ph;
+        v.s = Math.min(W / pw, H / ph) * 0.96; v.x = pw / 2 - W / 2 / v.s; v.y = ph / 2 - H / 2 / v.s;
+      } else {
+        const b = this._bounds(this._list());
+        if (!b) { v.s = 1; v.x = 0; v.y = 0; }
+        else {
+          v.s = Math.max(0.2, Math.min(1.5, Math.min(W / (b[2] - b[0] + 120), H / (b[3] - b[1] + 120))));
+          v.x = (b[0] + b[2]) / 2 - W / 2 / v.s; v.y = (b[1] + b[3]) / 2 - H / 2 / v.s;
+        }
+      }
+      this._fitted = true; this._redraw();
+    }
+    _bounds(list) {
+      if (!list.length) return null;
+      const b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const s of list) { b[0] = Math.min(b[0], s.box[0]); b[1] = Math.min(b[1], s.box[1]); b[2] = Math.max(b[2], s.box[2]); b[3] = Math.max(b[3], s.box[3]); }
+      return b;
+    }
+    _xf(c) { const v = this.view, d = this.dpr; c.setTransform(d * v.s, 0, 0, d * v.s, -v.x * v.s * d, -v.y * v.s * d); }
+    _clip(c) { if (this.note.kind === 'page') { c.beginPath(); c.rect(0, 0, this.note.pw, this.note.ph); c.clip(); } }
+    _redrawSoon() { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this._redraw(); }); }
+    _redraw() {
+      if (!this.note) return;
+      const c = this.bctx, v = this.view;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      const page = this.note.kind === 'page';
+      c.fillStyle = page ? '#d6dad5' : '#ffffff'; c.fillRect(0, 0, this.base.width, this.base.height);
+      this._xf(c);
+      const x0 = v.x, y0 = v.y, x1 = v.x + this.W / v.s, y1 = v.y + this.H / v.s;
+      c.save();
+      if (page) {
+        c.shadowColor = 'rgba(0,0,0,.22)'; c.shadowBlur = 12; c.shadowOffsetY = 2;
+        c.fillStyle = '#fff'; c.fillRect(0, 0, this.note.pw, this.note.ph);
+        c.restore(); c.save(); this._clip(c);
+      }
+      const g = 24;
+      if (v.s * g >= 9) {
+        c.fillStyle = '#c8ced6'; const r = 1.1 / v.s;
+        const gx0 = Math.floor(Math.max(x0, page ? 0 : -1e9) / g) * g, gy0 = Math.floor(Math.max(y0, page ? 0 : -1e9) / g) * g;
+        const gx1 = page ? Math.min(x1, this.note.pw) : x1, gy1 = page ? Math.min(y1, this.note.ph) : y1;
+        for (let x = gx0; x < gx1; x += g) for (let y = gy0; y < gy1; y += g) c.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      for (const s of this._list()) if (s.box[2] >= x0 && s.box[0] <= x1 && s.box[3] >= y0 && s.box[1] <= y1) paint(c, s);
+      c.restore();
+      this._clearLive();
+    }
+    _clearLive() { this.lctx.setTransform(1, 0, 0, 1, 0, 0); this.lctx.clearRect(0, 0, this.live.width, this.live.height); }
+
+    /* ── 内部：データ ── */
+    _list() { return this.note ? this.note.pages[this.note.kind === 'page' ? this.pi : 0] : []; }
+    _setList(a) { this.note.pages[this.note.kind === 'page' ? this.pi : 0] = a; }
+    _stack(map) { const k = this.note && this.note.kind === 'page' ? this.pi : 0; if (!map.has(k)) map.set(k, []); return map.get(k); }
+    _remember() { const h = this._stack(this.hist); h.push(this._list()); if (h.length > 300) h.shift(); this._stack(this.redoS).length = 0; }
+    _changed(redraw) { if (redraw) this._redraw(); this.onChange(this.note); this._emit(); }
+    _emit() { this.onState(this.info()); }
+
+    _world(cx, cy) { const r = this.live.getBoundingClientRect(), v = this.view; return [(cx - r.left) / v.s + v.x, (cy - r.top) / v.s + v.y]; }
+
+    /* ペン先の予測：8ms 以上前の点からの速度で opt.pred ミリ秒先を推定（画面で最大48px） */
+    _predict() {
+      const raw = this.raw; if (!this.opt.pred || raw.length < 2) return null;
+      const L = raw[raw.length - 1]; let k = raw.length - 2;
+      while (k > 0 && L.t - raw[k].t < 8) k--;
+      const P = raw[k], dt = L.t - P.t; if (dt <= 0 || dt > 60) return null;
+      let dx = (L.x - P.x) / dt * this.opt.pred, dy = (L.y - P.y) / dt * this.opt.pred;
+      const len = Math.hypot(dx, dy) * this.view.s; if (len > 48) { dx *= 48 / len; dy *= 48 / len; }
+      return [L.x + dx, L.y + dy];
+    }
+    _drawLive() {
+      this._clearLive(); const c = this.lctx; this._xf(c); c.save(); this._clip(c);
+      const L = this.raw[this.raw.length - 1], tail = [L.x, L.y], pr = this._predict();
+      if (pr) tail.push(pr[0], pr[1]);
+      paint(c, this.cur, tail); c.restore();
+    }
+    _commit() {
+      const cur = this.cur, L = this.raw[this.raw.length - 1], p = cur.p;
+      if (L && (p[p.length - 2] !== L.x || p[p.length - 1] !== L.y)) p.push(L.x, L.y); // 補正で遅れたぶん、離した位置まで伸ばす
+      for (let i = 0; i < p.length; i++) p[i] = Math.round(p[i] * 10) / 10;
+      cur.w = Math.round(cur.w * 100) / 100;
+      boxOf(cur); this._remember(); this._setList([...this._list(), cur]);
+      const c = this.bctx; this._xf(c); c.save(); this._clip(c); paint(c, cur); c.restore();
+      this.cur = null; this.raw = []; this._clearLive(); this.onChange(this.note); this._emit();
+    }
+    _eraseAt(x, y) {
+      const r = 10 / this.view.s, keep = []; let hit = false;
+      for (const s of this._list()) {
+        let gone = false;
+        if (x >= s.box[0] - r && x <= s.box[2] + r && y >= s.box[1] - r && y <= s.box[3] + r) {
+          const p = s.p, rr = r + s.w / 2;
+          if (p.length === 2) gone = Math.hypot(p[0] - x, p[1] - y) <= rr;
+          for (let i = 0; i + 3 < p.length && !gone; i += 2) if (segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]) <= rr) gone = true;
+        }
+        if (gone) hit = true; else keep.push(s);
+      }
+      if (hit) { if (!this.erasing.done) { this._remember(); this.erasing.done = true; } this._setList(keep); this._changed(true); }
+    }
+
+    /* ── 内部：入力 ── */
+    _bind(cv) {
+      const pd = e => e.preventDefault();
+      cv.addEventListener('touchstart', pd, { passive: false });
+      cv.addEventListener('touchmove', pd, { passive: false });
+      cv.addEventListener('contextmenu', pd);
+      cv.addEventListener('pointerdown', e => this._down(e));
+      cv.addEventListener('pointermove', e => this._move(e));
+      cv.addEventListener('pointerup', e => this._up(e));
+      cv.addEventListener('pointercancel', e => this._up(e));
+      cv.addEventListener('wheel', e => this._wheel(e), { passive: false });
+    }
+    _down(e) {
+      if (!this.note) return;
+      if (e.pointerType === 'pen' && !this.penSeen) { this.penSeen = true; this._emit(); }
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+      if (e.pointerType === 'touch') {
+        this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.touches.size === 2) {
+          if (this.cur) { this.cur = null; this.raw = []; this._clearLive(); }
+          this.erasing = null; this.panLast = null; this._pinchStart(); return;
+        }
+        if (this.touches.size > 2) return;
+        if (!(this.opt.finger || !this.penSeen)) { this.panLast = { x: e.clientX, y: e.clientY }; return; }
+      }
+      const [x, y] = this._world(e.clientX, e.clientY);
+      if (this.opt.tool === 'er') { this.erasing = { done: false, last: [x, y] }; this._eraseAt(x, y); return; }
+      const hl = this.opt.tool === 'hl';
+      this.cur = { p: [x, y], c: this.opt.color, w: (hl ? this.opt.size * 3.5 : this.opt.size) / this.view.s, t: hl ? 'hl' : 'pen' };
+      this.raw = [{ x, y, t: e.timeStamp }]; this._drawLive();
+    }
+    _move(e) {
+      if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
+        this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.pinch && this.touches.size === 2) { this._pinchMove(); return; }
+        if (this.panLast) {
+          const v = this.view; v.x -= (e.clientX - this.panLast.x) / v.s; v.y -= (e.clientY - this.panLast.y) / v.s;
+          this.panLast = { x: e.clientX, y: e.clientY }; this._redrawSoon(); return;
+        }
+      }
+      if (this.erasing) {
+        for (const ev of coal(e)) {   // 速く動かしても飛ばさないよう、前の位置との間を刻んで当てる
+          const [x, y] = this._world(ev.clientX, ev.clientY), [px, py] = this.erasing.last;
+          const n = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / (5 / this.view.s)));
+          for (let i = 1; i <= n && this.erasing; i++) this._eraseAt(px + (x - px) * i / n, py + (y - py) * i / n);
+          if (this.erasing) this.erasing.last = [x, y];
+        }
+        return;
+      }
+      if (!this.cur) return;
+      e.preventDefault();
+      const list = coal(e), p = this.cur.p, a = 1 - this.opt.smooth;
+      for (const ev of list) {
+        const [x, y] = this._world(ev.clientX, ev.clientY); this.raw.push({ x, y, t: ev.timeStamp });
+        const lx = p[p.length - 2], ly = p[p.length - 1], sx = lx + (x - lx) * a, sy = ly + (y - ly) * a;
+        if (Math.hypot(sx - lx, sy - ly) * this.view.s >= 0.4) p.push(sx, sy);
+      }
+      if (this.raw.length > 12) this.raw.splice(0, this.raw.length - 12);
+      this._drawLive();
+      const m = this.meter, t = performance.now(); if (!m.t0) m.t0 = t; m.n += list.length;
+      if (t - m.t0 >= 500) { m.hz = Math.round(m.n * 1000 / (t - m.t0)); m.n = 0; m.t0 = t; this._emit(); }
+    }
+    _up(e) {
+      if (e.pointerType === 'touch') {
+        this.touches.delete(e.pointerId);
+        if (this.touches.size < 2) this.pinch = null;
+        if (!this.touches.size) this.panLast = null;
+      }
+      this.erasing = null;
+      if (this.cur) this._commit();
+    }
+    _pinchStart() {
+      const [a, b] = [...this.touches.values()];
+      this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: this.view.s, w: this._world((a.x + b.x) / 2, (a.y + b.y) / 2) };
+    }
+    _pinchMove() {
+      const [a, b] = [...this.touches.values()], r = this.live.getBoundingClientRect(), v = this.view;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      v.s = Math.max(0.15, Math.min(8, this.pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / this.pinch.d));
+      v.x = this.pinch.w[0] - (mx - r.left) / v.s; v.y = this.pinch.w[1] - (my - r.top) / v.s;
+      this._redrawSoon();
+    }
+    _wheel(e) {   // PC用：ホイールで移動、Ctrl（トラックパッドのピンチ）で拡大
+      e.preventDefault(); const v = this.view;
+      if (e.ctrlKey) {
+        const w = this._world(e.clientX, e.clientY), r = this.live.getBoundingClientRect();
+        v.s = Math.max(0.15, Math.min(8, v.s * Math.exp(-e.deltaY / 200)));
+        v.x = w[0] - (e.clientX - r.left) / v.s; v.y = w[1] - (e.clientY - r.top) / v.s;
+      } else { v.x += e.deltaX / v.s; v.y += e.deltaY / v.s; }
+      this._redrawSoon();
+    }
+  }
+
+  Ink.renderThumb = renderThumb;
+  global.WeekyInk = Ink;
+})(window);
