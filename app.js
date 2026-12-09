@@ -2,7 +2,7 @@
  * 保存：IndexedDB 'weeky-note' / store 'notes'（keyPath: id）
  * ノート = { id, title, kind:'page'|'inf', pw, ph, pages:[[線]], created, updated }
  */
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
 
 (() => {
   'use strict';
@@ -44,7 +44,7 @@ const APP_VERSION = '0.1.0';
 
   /* ── 設定（この端末だけ） ── */
   const SET_KEY = 'weeky-note-settings';
-  const settings = Object.assign({ pred: 16, smooth: 0.2, desync: true, finger: false, showStat: false, color: COLORS[0], size: 3 },
+  const settings = Object.assign({ pred: 16, smooth: 0.2, desync: true, finger: false, oneFingerPan: true, penSeen: false, showStat: false, color: COLORS[0], size: 3 },
     (() => { try { return JSON.parse(localStorage.getItem(SET_KEY)) || {}; } catch (_) { return {}; } })());
   const saveSettings = () => { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch (_) {} };
 
@@ -141,7 +141,7 @@ const APP_VERSION = '0.1.0';
     $('title').textContent = n.title;
     if (!ink) {
       ink = new WeekyInk($('paper'), { onChange: scheduleSave, onState: renderState });
-      for (const k of ['pred', 'smooth', 'desync', 'finger', 'color', 'size']) ink.set(k, settings[k]);
+      for (const k of ['pred', 'smooth', 'desync', 'finger', 'oneFingerPan', 'penSeen', 'color', 'size']) ink.set(k, settings[k]);
     }
     ink.open(n);
   }
@@ -175,13 +175,14 @@ const APP_VERSION = '0.1.0';
   });
 
   function renderState(s) {
+    if (s.penSeen && !settings.penSeen) { settings.penSeen = true; saveSettings(); }   // ペンを使った端末だと覚えておく（手のひら対策①）
     document.querySelectorAll('.tool').forEach(b => b.classList.toggle('on', b.dataset.tool === s.tool));
     document.querySelectorAll('.sw').forEach(b => b.classList.toggle('on', b.dataset.color === s.color && s.tool !== 'er'));
     $('undo').disabled = !s.canUndo; $('redo').disabled = !s.canRedo;
     $('pager').hidden = s.kind !== 'page';
     $('pInfo').textContent = `${s.page} / ${s.pages}`;
     $('pPrev').disabled = s.page <= 1; $('pNext').disabled = s.page >= s.pages;
-    if (settings.showStat) showStat(`入力 ${s.hz}回/秒・低遅延 ${s.desync ? '有効' : '無効'}${s.penSeen ? '・ペン検出' : ''}`);
+    if (settings.showStat) showStat(`入力 ${s.hz}回/秒・低遅延 ${s.desync ? '有効' : '無効'}・${s.penSeen ? 'ペン検出' : 'ペン未検出'}・手のひら判定 ${s.palm}回・指の接触 ${s.touchW}px`);
   }
   function showStat(t) { $('stat').textContent = t; }
 
@@ -189,13 +190,14 @@ const APP_VERSION = '0.1.0';
   const fmtPred = v => v ? v + 'ms' : 'なし', fmtSm = v => v ? Math.round(v * 100) + '%' : 'なし';
   $('pred').value = settings.pred; $('predV').textContent = fmtPred(settings.pred);
   $('smooth').value = settings.smooth; $('smoothV').textContent = fmtSm(settings.smooth);
-  $('desync').checked = settings.desync; $('finger').checked = settings.finger; $('showStat').checked = settings.showStat;
+  $('desync').checked = settings.desync; $('finger').checked = settings.finger; $('oneFingerPan').checked = settings.oneFingerPan; $('showStat').checked = settings.showStat;
   $('more').onclick = e => { e.stopPropagation(); $('menu').hidden = !$('menu').hidden; };
   document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu') && !e.target.closest('#more')) $('menu').hidden = true; });
   $('pred').oninput = e => { settings.pred = +e.target.value; $('predV').textContent = fmtPred(settings.pred); ink.set('pred', settings.pred); saveSettings(); };
   $('smooth').oninput = e => { settings.smooth = +e.target.value; $('smoothV').textContent = fmtSm(settings.smooth); ink.set('smooth', settings.smooth); saveSettings(); };
   $('desync').onchange = e => { settings.desync = e.target.checked; ink.set('desync', settings.desync); saveSettings(); renderState(ink.info()); };
   $('finger').onchange = e => { settings.finger = e.target.checked; ink.set('finger', settings.finger); saveSettings(); };
+  $('oneFingerPan').onchange = e => { settings.oneFingerPan = e.target.checked; ink.set('oneFingerPan', settings.oneFingerPan); saveSettings(); };
   $('showStat').onchange = e => { settings.showStat = e.target.checked; saveSettings(); showStat(''); if (settings.showStat) renderState(ink.info()); };
   $('clearPage').onclick = async () => {
     $('menu').hidden = true;

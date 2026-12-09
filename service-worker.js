@@ -1,12 +1,12 @@
 /* WEEKY ノート — オフライン用キャッシュ
    版を上げるときは 3か所そろえる：app.js の APP_VERSION / index.html の ?v= / ここの CACHE_NAME */
-const CACHE_NAME = 'weeky-note-0.1.0';
+const CACHE_NAME = 'weeky-note-0.2.0';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=0.1.0',
-  './ink.js?v=0.1.0',
-  './app.js?v=0.1.0',
+  './styles.css?v=0.2.0',
+  './ink.js?v=0.2.0',
+  './app.js?v=0.2.0',
   './manifest.webmanifest',
   './icon-180.png',
   './icon-192.png',

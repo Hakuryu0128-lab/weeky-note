@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=0.1.0">
+<link rel="stylesheet" href="styles.css?v=0.2.0">
 </head>
 <body>
 
@@ -68,7 +68,8 @@
   <label class="row">ペン先の予測 <b id="predV"></b><input type="range" id="pred" min="0" max="40" step="2"></label>
   <label class="row">手ぶれ補正 <b id="smoothV"></b><input type="range" id="smooth" min="0" max="0.7" step="0.05"></label>
   <label class="chk"><input type="checkbox" id="desync"> 低遅延描画</label>
-  <label class="chk"><input type="checkbox" id="finger"> 指でも書く（オフのとき、ペンを使ったあとは指で移動）</label>
+  <label class="chk"><input type="checkbox" id="finger"> 指でも書く（オフなら、ペンを使ったあとは指では書かない）</label>
+  <label class="chk"><input type="checkbox" id="oneFingerPan"> 指1本で画面を動かす（オフなら2本指のときだけ）</label>
   <label class="chk"><input type="checkbox" id="showStat"> 入力の回数を表示</label>
   <h3>このページ</h3>
   <div class="menu-btns">
@@ -89,7 +90,7 @@
   </form>
 </div>
 
-<script src="ink.js?v=0.1.0"></script>
-<script src="app.js?v=0.1.0"></script>
+<script src="ink.js?v=0.2.0"></script>
+<script src="app.js?v=0.2.0"></script>
 </body>
 </html>

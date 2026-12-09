@@ -12,6 +12,10 @@
   'use strict';
 
   const HL_ALPHA = 0.35;
+  const PALM_AFTER_PEN = 400;  // ペンを離してからこの時間内に置かれた指は手のひら（ms）
+  const PAN_HOLD = 90;         // 指1本の移動を始めるまで待つ時間（ms）
+  const PAN_SLOP = 10;         // 指1本の移動を始めるのに必要な動き（px）
+  const PALM_SIZE = 40;        // 接触面がこれより大きい指は手のひら（px。端末が大きさを報告するときだけ効く）
 
   function coal(e) {
     const l = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
@@ -85,12 +89,13 @@
       this.host = host;
       this.onChange = o.onChange || (() => {});
       this.onState = o.onState || (() => {});
-      this.opt = { tool: 'pen', color: '#1a1a1a', size: 3, pred: 16, smooth: 0.2, desync: true, finger: false };
+      this.opt = { tool: 'pen', color: '#1a1a1a', size: 3, pred: 16, smooth: 0.2, desync: true, finger: false, oneFingerPan: true };
       this.view = { x: 0, y: 0, s: 1 };
       this.note = null; this.pi = 0;
       this.hist = new Map(); this.redoS = new Map();
       this.cur = null; this.raw = []; this.erasing = null;
-      this.touches = new Map(); this.pinch = null; this.panLast = null;
+      this.touches = new Map(); this.pinch = null; this.pan = null; this.snap = null; this.curId = null;
+      this.penDown = false; this.penUpAt = -1e9; this.palmCount = 0; this.lastTouchW = 0;
       this.penSeen = false; this.W = 0; this.H = 0; this.dpr = 1;
       this.desyncOK = false; this._raf = 0;
       this.meter = { n: 0, ev: 0, t0: 0, hz: 0 };
@@ -106,6 +111,7 @@
       this._fitted = false; this._resize(); this._emit();
     }
     set(k, v) {
+      if (k === 'penSeen') { this.penSeen = !!v; return; }
       this.opt[k] = v;
       if (k === 'desync') this._build();
       if (k === 'tool' || k === 'color') this._emit();
@@ -126,7 +132,7 @@
       return {
         page: this.pi + 1, pages: n ? n.pages.length : 0, kind: n ? n.kind : 'page',
         canUndo: this._stack(this.hist).length > 0, canRedo: this._stack(this.redoS).length > 0,
-        hz: this.meter.hz, desync: this.desyncOK, penSeen: this.penSeen, tool: this.opt.tool, color: this.opt.color,
+        hz: this.meter.hz, desync: this.desyncOK, penSeen: this.penSeen, palm: this.palmCount, touchW: this.lastTouchW, tool: this.opt.tool, color: this.opt.color,
       };
     }
     destroy() { this._ro.disconnect(); this.host.innerHTML = ''; }
@@ -268,35 +274,80 @@
       cv.addEventListener('pointercancel', e => this._up(e));
       cv.addEventListener('wheel', e => this._wheel(e), { passive: false });
     }
+    /* 手のひら対策（パームリジェクション）
+     * Webには「この接触は手のひら」と教えてくれるAPIが無い。だから疑わしい指は無視し、
+     * 手のひらだと分かった時点で、その指がしたことを取り消す。
+     *  ① ペンを一度でも使った端末では指で書かない（penSeen は app 側で保存して次回も引き継ぐ）
+     *  ② ペンが触れている間と、ペンを離してから PALM_AFTER_PEN ms の間に置かれた指は無視
+     *  ③ 指1本の移動は、PAN_HOLD ms たって PAN_SLOP px 動いてから始める（置いただけの手のひらでは動かない）
+     *  ④ ペンが降りてきたら、先に置かれていた指はすべて手のひら扱いにして、動いた画面を元に戻す
+     *  ⑤ OSが手のひらと判断して pointercancel を送ってきたら、その指がしたことを元に戻す
+     *  ⑥ 3本以上の同時接触、接触面が PALM_SIZE px を超える指は手のひら
+     */
+    _good() { const a = []; for (const t of this.touches.values()) if (!t.bad) a.push(t); return a; }
+    _reject() {
+      for (const t of this.touches.values()) t.bad = true;
+      if (this.snap) { Object.assign(this.view, this.snap); this.snap = null; this._redraw(); }
+      this.pinch = null; this.pan = null;
+      if (this.cur && this.cur.src === 'touch') { this.cur = null; this.raw = []; this.curId = null; this._clearLive(); }
+      if (this.erasing && this.erasing.src === 'touch') { this.erasing = null; this.curId = null; }
+      this.palmCount++; this._emit();
+    }
     _down(e) {
       if (!this.note) return;
-      if (e.pointerType === 'pen' && !this.penSeen) { this.penSeen = true; this._emit(); }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
-      if (e.pointerType === 'touch') {
-        this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.touches.size === 2) {
-          if (this.cur) { this.cur = null; this.raw = []; this._clearLive(); }
-          this.erasing = null; this.panLast = null; this._pinchStart(); return;
-        }
-        if (this.touches.size > 2) return;
-        if (!(this.opt.finger || !this.penSeen)) { this.panLast = { x: e.clientX, y: e.clientY }; return; }
+      if (e.pointerType === 'touch') { this._touchDown(e); return; }
+      if (e.pointerType === 'pen') {
+        if (!this.penSeen) { this.penSeen = true; this._emit(); }
+        this.penDown = true;
+        if (this.touches.size) this._reject();                                   // ④
       }
+      this._begin(e);
+    }
+    _begin(e) {
+      if (this.cur || this.erasing) return;                                    // 先に始まった線を優先
       const [x, y] = this._world(e.clientX, e.clientY);
-      if (this.opt.tool === 'er') { this.erasing = { done: false, last: [x, y] }; this._eraseAt(x, y); return; }
+      this.curId = e.pointerId;
+      if (this.opt.tool === 'er') { this.erasing = { done: false, last: [x, y], src: e.pointerType }; this._eraseAt(x, y); return; }
       const hl = this.opt.tool === 'hl';
-      this.cur = { p: [x, y], c: this.opt.color, w: (hl ? this.opt.size * 3.5 : this.opt.size) / this.view.s, t: hl ? 'hl' : 'pen' };
+      this.cur = { p: [x, y], c: this.opt.color, w: (hl ? this.opt.size * 3.5 : this.opt.size) / this.view.s, t: hl ? 'hl' : 'pen', src: e.pointerType };
       this.raw = [{ x, y, t: e.timeStamp }]; this._drawLive();
     }
+    _touchDown(e) {
+      const size = Math.max(e.width || 0, e.height || 0); this.lastTouchW = Math.round(size);
+      const t = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, bad: false };
+      this.touches.set(e.pointerId, t);
+      if (this.penDown || e.timeStamp - this.penUpAt < PALM_AFTER_PEN || size > PALM_SIZE) {    // ②⑥
+        t.bad = true; this.palmCount++; this._emit(); return;
+      }
+      if (!this.snap) this.snap = { ...this.view };
+      const good = this._good();
+      if (good.length >= 3) { this._reject(); return; }                          // ⑥
+      if (good.length === 2) {
+        if (this.cur && this.cur.src === 'touch') { this.cur = null; this.raw = []; this._clearLive(); }
+        if (this.erasing && this.erasing.src === 'touch') this.erasing = null;
+        this.curId = null; this.pan = null; this._pinchStart(good); return;
+      }
+      if (this.opt.finger || !this.penSeen) { this._begin(e); return; }        // ①
+      if (this.opt.oneFingerPan) this.pan = { id: e.pointerId, last: null };   // ③ まだ動かさない
+    }
     _move(e) {
-      if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
-        this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.pinch && this.touches.size === 2) { this._pinchMove(); return; }
-        if (this.panLast) {
-          const v = this.view; v.x -= (e.clientX - this.panLast.x) / v.s; v.y -= (e.clientY - this.panLast.y) / v.s;
-          this.panLast = { x: e.clientX, y: e.clientY }; this._redrawSoon(); return;
+      if (e.pointerType === 'touch') {
+        const t = this.touches.get(e.pointerId);
+        if (!t || t.bad) return;
+        t.x = e.clientX; t.y = e.clientY;
+        if (this.pinch) { const g = this._good(); if (g.length === 2) this._pinchMove(g); return; }
+        if (this.pan && this.pan.id === e.pointerId) {
+          if (!this.pan.last) {
+            if (e.timeStamp - t.t0 < PAN_HOLD || Math.hypot(t.x - t.x0, t.y - t.y0) < PAN_SLOP) return;
+            this.pan.last = { x: t.x, y: t.y }; return;
+          }
+          const v = this.view; v.x -= (t.x - this.pan.last.x) / v.s; v.y -= (t.y - this.pan.last.y) / v.s;
+          this.pan.last = { x: t.x, y: t.y }; this._redrawSoon(); return;
         }
       }
+      if (e.pointerId !== this.curId) return;
       if (this.erasing) {
         for (const ev of coal(e)) {   // 速く動かしても飛ばさないよう、前の位置との間を刻んで当てる
           const [x, y] = this._world(ev.clientX, ev.clientY), [px, py] = this.erasing.last;
@@ -321,19 +372,24 @@
     }
     _up(e) {
       if (e.pointerType === 'touch') {
+        const t = this.touches.get(e.pointerId);
+        if (e.type === 'pointercancel' && t && !t.bad) this._reject();           // ⑤
         this.touches.delete(e.pointerId);
-        if (this.touches.size < 2) this.pinch = null;
-        if (!this.touches.size) this.panLast = null;
+        if (this.pinch && this._good().length < 2) this.pinch = null;
+        if (this.pan && this.pan.id === e.pointerId) this.pan = null;
+        if (!this.touches.size) this.snap = null;
       }
-      this.erasing = null;
+      if (e.pointerType === 'pen') { this.penDown = false; this.penUpAt = e.timeStamp; }
+      if (e.pointerId !== this.curId) return;
+      this.curId = null; this.erasing = null;
       if (this.cur) this._commit();
     }
-    _pinchStart() {
-      const [a, b] = [...this.touches.values()];
+    _pinchStart(g) {
+      const [a, b] = g;
       this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: this.view.s, w: this._world((a.x + b.x) / 2, (a.y + b.y) / 2) };
     }
-    _pinchMove() {
-      const [a, b] = [...this.touches.values()], r = this.live.getBoundingClientRect(), v = this.view;
+    _pinchMove(g) {
+      const [a, b] = g, r = this.live.getBoundingClientRect(), v = this.view;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       v.s = Math.max(0.15, Math.min(8, this.pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / this.pinch.d));
       v.x = this.pinch.w[0] - (mx - r.left) / v.s; v.y = this.pinch.w[1] - (my - r.top) / v.s;
