@@ -2,7 +2,7 @@
  * 保存：IndexedDB 'weeky-note' / store 'notes'（keyPath: id）
  * ノート = { id, title, kind:'page'|'inf', pw, ph, pages:[[線]], created, updated }
  */
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 
 (() => {
   'use strict';
@@ -40,7 +40,9 @@ const APP_VERSION = '0.2.0';
     };
   })();
   /* 保存するときは box（表示用の計算値）を落とす */
-  const plain = n => ({ ...n, pages: n.pages.map(pg => pg.map(s => ({ p: s.p, c: s.c, w: s.w, t: s.t }))) });
+  const plain = n => ({ ...n, pages: n.pages.map(pg => pg.map(s => s.t === 'text'
+    ? { t: 'text', x: s.x, y: s.y, tx: s.tx, c: s.c, fs: s.fs }
+    : { p: s.p, c: s.c, w: s.w, t: s.t })) });
 
   /* ── 設定（この端末だけ） ── */
   const SET_KEY = 'weeky-note-settings';
@@ -132,8 +134,9 @@ const APP_VERSION = '0.2.0';
     curNote.updated = Date.now();
     try { await DB.put(plain(curNote)); } catch (err) { dirty = true; showStat('保存に失敗しました：' + (err && err.name || '')); }
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
-  window.addEventListener('pagehide', flush);
+  // アプリを離れるときは入力中の文字も確定してから保存する
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (ink) ink.commitText(); flush(); } });
+  window.addEventListener('pagehide', () => { if (ink) ink.commitText(); flush(); });
 
   function openNote(n) {
     curNote = n;
@@ -145,7 +148,7 @@ const APP_VERSION = '0.2.0';
     }
     ink.open(n);
   }
-  $('back').onclick = async () => { await flush(); curNote = null; showLibrary(); };
+  $('back').onclick = async () => { ink.commitText(); await flush(); curNote = null; showLibrary(); };
   $('title').onclick = async () => {
     const f = await dialog({ title: '名前を変える', body: `<input type="text" name="title" value="${esc(curNote.title)}" maxlength="60" aria-label="名前">`, ok: '変える' });
     const t = f && String(f.get('title') || '').trim(); if (!t) return;
@@ -171,6 +174,7 @@ const APP_VERSION = '0.2.0';
   $('fit').onclick = () => ink.fit();
   document.addEventListener('keydown', e => {
     if ($('editor').hidden || !$('dlg').hidden) return;
+    if (e.target.closest && e.target.closest('textarea, input')) return;   // 文字の入力中はそちらの取り消しに任せる
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? ink.redo() : ink.undo(); }
   });
 
