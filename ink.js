@@ -100,6 +100,35 @@
     return cv;
   }
 
+  /* 画像の書き出し用：1ページ分を白い紙として描く。無限ノートは書いたところだけを切り出す
+   * o = { scale: 倍率（既定2）, grid: 方眼を入れるか }  返り値は canvas（何も無い無限ノートは null） */
+  const MAX_AREA = 16e6, MAX_SIDE = 8000;          // iPadのキャンバスの上限（約1677万画素）より少し内側
+  function renderExport(note, pi, o = {}) {
+    const list = note.pages[note.kind === 'page' ? pi : 0] || [];
+    for (const s of list) if (!s.box) boxOf(s);
+    let bx;
+    if (note.kind === 'page') bx = [0, 0, note.pw, note.ph];
+    else {
+      if (!list.length) return null;
+      bx = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const s of list) { bx[0] = Math.min(bx[0], s.box[0]); bx[1] = Math.min(bx[1], s.box[1]); bx[2] = Math.max(bx[2], s.box[2]); bx[3] = Math.max(bx[3], s.box[3]); }
+      const m = 40; bx = [bx[0] - m, bx[1] - m, bx[2] + m, bx[3] + m];
+    }
+    const w = bx[2] - bx[0], h = bx[3] - bx[1];
+    const k = Math.min(o.scale || 2, Math.sqrt(MAX_AREA / (w * h)), MAX_SIDE / Math.max(w, h));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(h * k));
+    const c = cv.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+    c.setTransform(k, 0, 0, k, -bx[0] * k, -bx[1] * k);
+    if (o.grid) {
+      const g = 24, r = 1.1; c.fillStyle = '#c8ced6';
+      for (let x = Math.ceil(bx[0] / g) * g; x < bx[2]; x += g) for (let y = Math.ceil(bx[1] / g) * g; y < bx[3]; y += g) c.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (const s of list) paint(c, s);
+    return cv;
+  }
+
   class Ink {
     /**
      * @param {HTMLElement} host  中身を空にして使う。position:relative にしておくこと
@@ -116,7 +145,7 @@
       this.cur = null; this.raw = []; this.erasing = null;
       this.touches = new Map(); this.pinch = null; this.pan = null; this.snap = null; this.curId = null;
       this.penDown = false; this.penUpAt = -1e9; this.palmCount = 0; this.lastTouchW = 0;
-      this.edit = null; this.txTap = null; this.ta = null; this.fingerTap = null;
+      this.edit = null; this.txTap = null; this.ta = null; this.fingerTap = null; this.frame = null; this.grab = null;
       this.penSeen = false; this.W = 0; this.H = 0; this.dpr = 1;
       this.desyncOK = false; this._raf = 0;
       this.meter = { n: 0, ev: 0, t0: 0, hz: 0 };
@@ -177,9 +206,10 @@
         ta.addEventListener('input', () => this._styleEditor());
         ta.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); this.commitText(); } });
         this.host.appendChild(ta); this.ta = ta;
+        this._buildFrame();
       }
       this.ta.value = item ? item.tx : '';
-      this.ta.hidden = false;
+      this.ta.hidden = false; this.frame.hidden = false;
       if (item) this._redraw(); else this._styleEditor();
       this.ta.focus({ preventScroll: true });
       const end = this.ta.value.length; this.ta.setSelectionRange(end, end);
@@ -189,12 +219,12 @@
       const ed = this.edit; if (!ed) return;
       this.edit = null;
       const tx = this.ta.value.replace(/\s+$/, '');      // 末尾の改行・空白は落とす
-      this.ta.blur(); this.ta.hidden = true; this.ta.value = '';
+      this.ta.blur(); this.ta.hidden = true; this.ta.value = ''; this.frame.hidden = true; this.grab = null;
       if (!tx.trim()) {                                   // 空なら：新規は何もしない／既存は削除
         if (ed.orig) { this._stack(this.hist).push(ed.before); this._stack(this.redoS).length = 0; this._setList(ed.without); }
         this._changed(true); return;
       }
-      if (ed.orig && ed.orig.tx === tx && ed.orig.c === ed.c && ed.orig.fs === ed.fs) {   // 何も変わっていない
+      if (ed.orig && ed.orig.tx === tx && ed.orig.c === ed.c && ed.orig.fs === ed.fs && ed.orig.x === ed.x && ed.orig.y === ed.y) {   // 何も変わっていない
         this._setList(ed.before); this._redraw(); this._emit(); return;
       }
       const item = boxOf({ t: 'text', x: Math.round(ed.x * 10) / 10, y: Math.round(ed.y * 10) / 10, tx, c: ed.c, fs: Math.round(ed.fs * 100) / 100 });
@@ -211,6 +241,42 @@
         width: Math.max(measure(ta.value, px) + px * 1.2, px * 4) + 'px',
         height: n * px * TXT_LH + 2 + 'px',
       });
+      const f = this.frame;   // 枠は入力欄の外側4pxに合わせる（outline-offset と同じ）
+      Object.assign(f.style, { left: ta.style.left, top: ta.style.top, width: ta.style.width, height: ta.style.height });
+    }
+    /* 入力中の文字の枠：左上のつまみで移動、右下のつまみで大きさを変える（ペンでも指でも） */
+    _buildFrame() {
+      const f = document.createElement('div'); f.className = 'ink-frame'; f.hidden = true;
+      f.innerHTML = '<div class="ink-grip move" aria-label="文字を動かす"><i><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg></i></div><div class="ink-grip size" aria-label="文字の大きさを変える"><i><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 10v7h-7M7 14V7h7"/></svg></i></div>';
+      this.host.appendChild(f); this.frame = f;
+      for (const el of f.querySelectorAll('.ink-grip')) {
+        const mode = el.classList.contains('move') ? 'move' : 'size';
+        el.addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // 入力欄からフォーカスを外さない
+        el.addEventListener('pointerdown', e => {
+          if (!this.edit) return;
+          e.preventDefault(); e.stopPropagation(); try { el.setPointerCapture(e.pointerId); } catch (_) {}
+          const ed = this.edit, r = this.ta.getBoundingClientRect();
+          this.grab = { id: e.pointerId, mode, cx: e.clientX, cy: e.clientY, x: ed.x, y: ed.y, fs: ed.fs, w: r.width, h: r.height };
+        });
+        el.addEventListener('pointermove', e => {
+          const g = this.grab, ed = this.edit; if (!g || !ed || g.id !== e.pointerId) return;
+          e.preventDefault();
+          const dx = e.clientX - g.cx, dy = e.clientY - g.cy, v = this.view;
+          if (g.mode === 'move') { ed.x = g.x + dx / v.s; ed.y = g.y + dy / v.s; }
+          else {
+            const k = Math.max(0.1, 1 + (dx + dy) / (g.w + g.h));            // 斜めに引いたぶんだけ大きく
+            const px = Math.max(8, Math.min(240, g.fs * v.s * k));          // 画面で 8〜240px
+            ed.fs = Math.round(px / v.s * 100) / 100;
+          }
+          this._styleEditor();
+        });
+        const end = e => {
+          const g = this.grab; if (!g || g.id !== e.pointerId) return;
+          this.grab = null;
+          if (this.edit) { this.edit.x = Math.round(this.edit.x * 10) / 10; this.edit.y = Math.round(this.edit.y * 10) / 10; this.ta.focus({ preventScroll: true }); }
+        };
+        el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+      }
     }
     _keepEditorVisible() {
       if (!this.edit || !this.ta || !window.visualViewport) return;
@@ -550,5 +616,6 @@
   }
 
   Ink.renderThumb = renderThumb;
+  Ink.renderExport = renderExport;
   global.WeekyInk = Ink;
 })(window);

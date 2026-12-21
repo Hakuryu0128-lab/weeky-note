@@ -71,6 +71,13 @@ button{cursor:pointer}
 .ink-text{position:absolute;z-index:2;margin:0;padding:0;border:0;outline:1.5px dashed var(--acc);outline-offset:4px;border-radius:2px;background:rgba(79,70,229,.04);
   font-family:-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",sans-serif;line-height:1.3;white-space:pre;overflow:hidden;resize:none;
   -webkit-user-select:text;user-select:text;touch-action:auto;caret-color:var(--acc)}
+/* 入力中の文字の枠のつまみ：左上＝移動、右下＝大きさ。見た目は小さく、触れる範囲は44px */
+.ink-frame{position:absolute;z-index:2;pointer-events:none}
+.ink-grip{position:absolute;width:44px;height:44px;display:grid;place-items:center;pointer-events:auto;touch-action:none;cursor:grab}
+.ink-grip.move{left:-38px;top:-38px}
+.ink-grip.size{right:-38px;bottom:-38px;cursor:nwse-resize}
+.ink-grip i{width:28px;height:28px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;box-shadow:0 0 0 2px #fff,0 4px 10px -4px rgba(0,0,0,.5)}
+.ink-grip svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .pager{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 14px);z-index:3;display:flex;align-items:center;gap:2px;padding:4px;border-radius:16px;background:var(--bar);border:1px solid var(--line);box-shadow:0 8px 20px -12px rgba(0,0,0,.5);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .pager span{min-width:64px;text-align:center;font-variant-numeric:tabular-nums;font-size:14px}
 .fitbtn{position:absolute;right:14px;bottom:calc(var(--safe-b) + 14px);z-index:3;width:48px;height:48px;border-radius:16px;border:1px solid var(--line);background:var(--bar);display:grid;place-items:center}
@@ -95,6 +102,7 @@ button{cursor:pointer}
 .dlg-btns{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .choice{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
 .choice label{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 6px;border-radius:12px;border:1px solid var(--line);font-size:13px;text-align:center}
+.choice.two{grid-template-columns:1fr 1fr}
 .choice input{position:absolute;opacity:0;pointer-events:none}
 .choice label:has(input:checked){border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
 .choice .pv{background:#fff;border:1px solid #ccd;border-radius:3px}

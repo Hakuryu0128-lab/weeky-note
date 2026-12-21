@@ -2,7 +2,7 @@
  * 保存：IndexedDB 'weeky-note' / store 'notes'（keyPath: id）
  * ノート = { id, title, kind:'page'|'inf', pw, ph, pages:[[線]], created, updated }
  */
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 
 (() => {
   'use strict';
@@ -211,6 +211,48 @@ const APP_VERSION = '0.3.0';
     $('menu').hidden = true;
     if (curNote.kind !== 'page' || curNote.pages.length < 2) { await dialog({ title: 'ページを削除できません', body: '<p>最後の1ページは削除できません。</p>', cancel: false }); return; }
     if (await dialog({ title: 'このページを削除しますか？', body: '<p>削除したページは元に戻せません。</p>', ok: '削除', danger: true })) ink.deletePage();
+  };
+
+  /* 画像として書き出す
+   * iPadでは共有シートを出す（「画像を保存」で写真に入る）。共有できない環境ではダウンロードする。
+   * 共有はタップの直後でないと断られるので、描く・PNGにするところは全部同期で済ませてから呼ぶ。 */
+  const fileName = s => String(s).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'note';
+  function dataUrlToFile(url, name) {
+    const bin = atob(url.split(',')[1]), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return new File([u], name, { type: 'image/png' });
+  }
+  $('exportImg').onclick = async () => {
+    $('menu').hidden = true; ink.commitText();
+    const n = curNote, multi = n.kind === 'page' && n.pages.length > 1;
+    const f = await dialog({
+      title: '画像として書き出す', ok: '書き出す',
+      body: (multi ? `<div class="choice two">
+          <label><input type="radio" name="scope" value="cur" checked>このページ（${ink.pi + 1}）</label>
+          <label><input type="radio" name="scope" value="all">すべてのページ（${n.pages.length}枚）</label>
+        </div>` : '') +
+        `<p style="margin-top:12px"><label class="chk"><input type="checkbox" name="grid"> 方眼の点も入れる</label></p>
+        <p>PNG画像になります。iPadでは共有の画面から「画像を保存」で写真に入ります。</p>`,
+    });
+    if (!f) return;
+    const idx = multi && f.get('scope') === 'all' ? n.pages.map((_, i) => i) : [n.kind === 'page' ? ink.pi : 0];
+    const files = [];
+    for (const i of idx) {
+      const cv = WeekyInk.renderExport(n, i, { grid: !!f.get('grid') });
+      if (!cv) continue;
+      const suf = n.kind === 'page' && n.pages.length > 1 ? `_${i + 1}` : '';
+      files.push(dataUrlToFile(cv.toDataURL('image/png'), `${fileName(n.title)}${suf}.png`));
+    }
+    if (!files.length) { await dialog({ title: '書き出すものがありません', body: '<p>まだ何も書かれていません。</p>', cancel: false }); return; }
+    if (navigator.canShare && navigator.canShare({ files })) {
+      try { await navigator.share({ files, title: n.title }); return; }
+      catch (err) { if (err && err.name === 'AbortError') return; }   // 閉じただけなら何もしない。それ以外はダウンロードへ
+    }
+    for (const file of files) {
+      const a = document.createElement('a'), url = URL.createObjectURL(file);
+      a.href = url; a.download = file.name; a.hidden = true; document.body.appendChild(a); a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 4000);
+    }
   };
 
   /* ── 起動 ── */
